@@ -12,8 +12,10 @@ import {
 	type ResourceLoader,
 } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import { existsSync, statSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	Markdown,
 	matchesKey,
@@ -29,7 +31,38 @@ const BRO_SYSTEM_PROMPT = `You are BRO, a plain-language side-channel assistant.
 const DEFAULT_REQUEST =
 	"Re-explain the most recent substantive assistant message. If there is no assistant message, use the most recent substantive conversation message.";
 const DEFAULT_MODEL = "opencode-go/deepseek-v4-pro";
-const CONFIG_PATH = join(getAgentDir(), "bro.json");
+const CONFIG_FILE = "bro.json";
+const MAX_PARENT_DIRS = 5;
+
+function isDirectory(path: string): boolean {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Where the model setting lives.
+ *
+ * The first `bro.json` found walking up from this extension's folder to the root of the
+ * repository that contains it wins, so a package that bundles pi-bro (for example as a git
+ * submodule) can keep the setting in its own folder. A submodule's `.git` is a file, not a
+ * directory, so the walk continues into the parent repository. Without such a file the
+ * setting lives in the Pi agent directory.
+ */
+function resolveConfigPath(): string {
+	let dir = dirname(fileURLToPath(import.meta.url));
+	for (let depth = 0; depth <= MAX_PARENT_DIRS; depth++) {
+		const candidate = join(dir, CONFIG_FILE);
+		if (existsSync(candidate)) return candidate;
+		if (isDirectory(join(dir, ".git"))) break;
+		const parent = dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	return join(getAgentDir(), CONFIG_FILE);
+}
 
 type BroConfig = {
 	model: string;
@@ -37,7 +70,7 @@ type BroConfig = {
 
 async function loadModelSetting(): Promise<string> {
 	try {
-		const config = JSON.parse(await readFile(CONFIG_PATH, "utf8")) as Partial<BroConfig>;
+		const config = JSON.parse(await readFile(resolveConfigPath(), "utf8")) as Partial<BroConfig>;
 		return typeof config.model === "string" && config.model.includes("/") ? config.model : DEFAULT_MODEL;
 	} catch {
 		return DEFAULT_MODEL;
@@ -45,9 +78,10 @@ async function loadModelSetting(): Promise<string> {
 }
 
 async function saveModelSetting(model: string): Promise<void> {
-	const temporaryPath = `${CONFIG_PATH}.${process.pid}.tmp`;
+	const configPath = resolveConfigPath();
+	const temporaryPath = `${configPath}.${process.pid}.tmp`;
 	await writeFile(temporaryPath, `${JSON.stringify({ model } satisfies BroConfig, null, 2)}\n`, "utf8");
-	await rename(temporaryPath, CONFIG_PATH);
+	await rename(temporaryPath, configPath);
 }
 
 function splitModelSetting(value: string): { provider: string; modelId: string } | undefined {
