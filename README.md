@@ -58,7 +58,7 @@ View or change it with:
 /bro model provider/model-id
 ```
 
-The selected model must already be available and authenticated in Pi. The setting is stored in a `bro.json` file:
+The selected model must already be available and authenticated in Pi. The setting is stored in `~/.pi/agent/bro.json` (or the active Pi agent directory):
 
 ```json
 {
@@ -66,7 +66,17 @@ The selected model must already be available and authenticated in Pi. The settin
 }
 ```
 
-pi-bro uses the first `bro.json` it finds walking up from its own folder to the root of the git repository that contains it. This lets a package that bundles pi-bro, for example as a git submodule, keep the setting in its own folder. If there is no such file, the setting is stored in `~/.pi/agent/bro.json` (or the active Pi agent directory). `/bro model provider/model-id` writes to whichever file is in use.
+A package that bundles pi-bro, for example as a git submodule, can keep the setting in its own folder instead. If an `automation.json` exists anywhere from pi-bro's folder up to the root of the git repository that contains it, pi-bro reads the `bro` section of that file and ignores `bro.json`:
+
+```json
+{
+  "bro": {
+    "model": "opencode-go/deepseek-v4-pro"
+  }
+}
+```
+
+`/bro model provider/model-id` writes to whichever file is in use. In `automation.json` it changes only `bro.model` and keeps every other setting in the file.
 
 ## Overlay controls
 

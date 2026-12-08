@@ -32,6 +32,8 @@ const DEFAULT_REQUEST =
 	"Re-explain the most recent substantive assistant message. If there is no assistant message, use the most recent substantive conversation message.";
 const DEFAULT_MODEL = "opencode-go/deepseek-v4-pro";
 const CONFIG_FILE = "bro.json";
+const SHARED_CONFIG_FILE = "automation.json";
+const SHARED_CONFIG_KEY = "bro";
 const MAX_PARENT_DIRS = 5;
 
 function isDirectory(path: string): boolean {
@@ -43,45 +45,77 @@ function isDirectory(path: string): boolean {
 }
 
 /**
- * Where the model setting lives.
- *
- * The first `bro.json` found walking up from this extension's folder to the root of the
- * repository that contains it wins, so a package that bundles pi-bro (for example as a git
- * submodule) can keep the setting in its own folder. A submodule's `.git` is a file, not a
- * directory, so the walk continues into the parent repository. Without such a file the
- * setting lives in the Pi agent directory.
+ * Finds a shared `automation.json` by walking up from this extension's folder to the root of
+ * the repository that contains it. A package that bundles pi-bro (for example as a git
+ * submodule) keeps its settings there, under a `bro` key. A submodule's `.git` is a file,
+ * not a directory, so the walk continues into the parent repository.
  */
-function resolveConfigPath(): string {
+function findSharedConfigPath(): string | undefined {
 	let dir = dirname(fileURLToPath(import.meta.url));
 	for (let depth = 0; depth <= MAX_PARENT_DIRS; depth++) {
-		const candidate = join(dir, CONFIG_FILE);
+		const candidate = join(dir, SHARED_CONFIG_FILE);
 		if (existsSync(candidate)) return candidate;
 		if (isDirectory(join(dir, ".git"))) break;
 		const parent = dirname(dir);
 		if (parent === dir) break;
 		dir = parent;
 	}
-	return join(getAgentDir(), CONFIG_FILE);
+	return undefined;
 }
 
 type BroConfig = {
 	model: string;
 };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function modelFromConfig(config: unknown): string {
+	const model = isRecord(config) ? config.model : undefined;
+	return typeof model === "string" && model.includes("/") ? model : DEFAULT_MODEL;
+}
+
+async function writeJson(path: string, value: unknown): Promise<void> {
+	const temporaryPath = `${path}.${process.pid}.tmp`;
+	await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+	await rename(temporaryPath, path);
+}
+
 async function loadModelSetting(): Promise<string> {
 	try {
-		const config = JSON.parse(await readFile(resolveConfigPath(), "utf8")) as Partial<BroConfig>;
-		return typeof config.model === "string" && config.model.includes("/") ? config.model : DEFAULT_MODEL;
+		const sharedPath = findSharedConfigPath();
+		if (sharedPath) {
+			const shared: unknown = JSON.parse(await readFile(sharedPath, "utf8"));
+			return modelFromConfig(isRecord(shared) ? shared[SHARED_CONFIG_KEY] : undefined);
+		}
+		return modelFromConfig(JSON.parse(await readFile(join(getAgentDir(), CONFIG_FILE), "utf8")));
 	} catch {
 		return DEFAULT_MODEL;
 	}
 }
 
-async function saveModelSetting(model: string): Promise<void> {
-	const configPath = resolveConfigPath();
-	const temporaryPath = `${configPath}.${process.pid}.tmp`;
-	await writeFile(temporaryPath, `${JSON.stringify({ model } satisfies BroConfig, null, 2)}\n`, "utf8");
-	await rename(temporaryPath, configPath);
+/** Returns the file the setting was written to. */
+async function saveModelSetting(model: string): Promise<string> {
+	const sharedPath = findSharedConfigPath();
+	if (!sharedPath) {
+		const configPath = join(getAgentDir(), CONFIG_FILE);
+		await writeJson(configPath, { model } satisfies BroConfig);
+		return configPath;
+	}
+
+	// The shared file holds other settings too, so change only the model and keep the rest.
+	let shared: unknown;
+	try {
+		shared = JSON.parse(await readFile(sharedPath, "utf8"));
+	} catch {
+		throw new Error(`${sharedPath} is not valid JSON; fix it before changing the BRO model.`);
+	}
+	if (!isRecord(shared)) throw new Error(`${sharedPath} must contain a JSON object.`);
+	const section = shared[SHARED_CONFIG_KEY];
+	shared[SHARED_CONFIG_KEY] = { ...(isRecord(section) ? section : {}), model };
+	await writeJson(sharedPath, shared);
+	return sharedPath;
 }
 
 function splitModelSetting(value: string): { provider: string; modelId: string } | undefined {
@@ -304,7 +338,12 @@ export default function (pi: ExtensionAPI) {
 					return;
 				}
 
-				await saveModelSetting(`${selectedModel.provider}/${selectedModel.id}`);
+				try {
+					await saveModelSetting(`${selectedModel.provider}/${selectedModel.id}`);
+				} catch (error) {
+					ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+					return;
+				}
 				ctx.ui.notify(`BRO model set to ${selectedModel.provider}/${selectedModel.id}`, "info");
 				return;
 			}
