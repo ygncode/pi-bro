@@ -4,6 +4,7 @@ import {
 	createExtensionRuntime,
 	getAgentDir,
 	getMarkdownTheme,
+	ModelRuntime,
 	SessionManager,
 	type AgentSession,
 	type AgentSessionEvent,
@@ -138,6 +139,25 @@ function createBroResourceLoader(): ResourceLoader {
 		extendResources: () => {},
 		reload: async () => {},
 	};
+}
+
+/**
+ * A side session gets its own model runtime, which only knows built-in providers.
+ * Copy over the providers that extensions registered in the main session
+ * (for example claude-code), so their models can authenticate here too.
+ */
+async function createBroModelRuntime(ctx: ExtensionCommandContext): Promise<ModelRuntime> {
+	const runtime = await ModelRuntime.create();
+	for (const id of ctx.modelRegistry.getRegisteredProviderIds()) {
+		const native = ctx.modelRegistry.getRegisteredNativeProvider(id);
+		if (native) {
+			runtime.registerNativeProvider(native);
+			continue;
+		}
+		const config = ctx.modelRegistry.getRegisteredProviderConfig(id);
+		if (config) runtime.registerProvider(id, config);
+	}
+	return runtime;
 }
 
 function mainConversationMessages(ctx: ExtensionCommandContext): Message[] {
@@ -365,6 +385,7 @@ export default function (pi: ExtensionAPI) {
 
 			const { session } = await createAgentSession({
 				sessionManager: SessionManager.inMemory(),
+				modelRuntime: await createBroModelRuntime(ctx),
 				model,
 				thinkingLevel: pi.getThinkingLevel(),
 				noTools: "all",
